@@ -6,340 +6,453 @@ from docx import Document
 from pypdf import PdfReader
 
 st.set_page_config(
-    page_title="Academic Writing Self-Check 3.0",
+    page_title="Academic Writing Assistant 4.0",
     page_icon="📝",
     layout="wide"
 )
 
-st.title("📝 Academic Writing Self-Check 3.0")
-st.caption("Trợ lý rà soát bài viết học thuật tiếng Anh miễn phí")
+st.title("📝 Academic Writing Assistant 4.0")
+st.caption("AI Detection thử nghiệm & Academic Writing Review")
 
-st.info(
-    "Công cụ hỗ trợ kiểm tra chất lượng bài viết. "
-    "Không xác định tác giả là AI hay con người "
-    "và không dự đoán phần trăm AI của Turnitin."
+st.warning(
+    "AI Detection chỉ mang tính thử nghiệm. "
+    "Kết quả không phải phần trăm AI của Turnitin "
+    "và không chứng minh văn bản do AI hay con người viết."
 )
 
+MODEL_NAME = "openai-community/roberta-base-openai-detector"
+
 HEADINGS = {
-    "abstract", "introduction", "background",
-    "literature review", "methodology", "methods",
-    "results", "discussion", "conclusion",
-    "references", "keywords"
+    "abstract", "introduction", "literature review",
+    "methodology", "methods", "results",
+    "discussion", "conclusion", "references",
+    "keywords", "background"
 }
 
-GENERIC_PHRASES = {
-    "it is important to note": "State the main point directly.",
-    "plays a crucial role": "Explain the specific role or effect.",
-    "in today's world": "Provide a specific context.",
-    "a wide range of": "Specify the categories or examples.",
-    "various aspects": "Name the aspects being discussed.",
-    "it should be noted": "State the finding directly.",
-    "it is worth noting": "Explain why this finding matters."
+SUGGESTIONS = {
+    "it is important to note that": (
+        "State the main point directly."
+    ),
+    "in today's world": (
+        "Provide a specific research context."
+    ),
+    "plays a crucial role": (
+        "Explain the specific effect or contribution."
+    ),
+    "a wide range of": (
+        "Name the categories or examples."
+    ),
+    "various aspects": (
+        "Identify the specific aspects being discussed."
+    ),
+    "it is worth noting that": (
+        "Explain the finding directly and why it matters."
+    ),
+    "in order to": (
+        "Consider using 'to' if the meaning stays the same."
+    )
 }
 
-STOP_WORDS = {
-    "the", "and", "for", "with", "this", "that",
-    "from", "have", "been", "were", "which",
-    "their", "they", "will", "would", "could",
-    "should", "into", "about", "there", "these",
-    "are", "was", "has", "not", "but", "you"
-}
 
-
-def read_document(file):
+def read_file(file):
     data = io.BytesIO(file.getvalue())
 
     if file.name.lower().endswith(".docx"):
         doc = Document(data)
-        parts = [p.text for p in doc.paragraphs if p.text.strip()]
+
+        parts = [
+            p.text for p in doc.paragraphs
+            if p.text.strip()
+        ]
+
         for table in doc.tables:
             for row in table.rows:
-                parts.append(" | ".join(c.text for c in row.cells))
+                parts.append(
+                    " | ".join(cell.text for cell in row.cells)
+                )
+
         return "\n\n".join(parts)
 
     reader = PdfReader(data)
+
     return "\n\n".join(
-        page.extract_text() or "" for page in reader.pages
+        page.extract_text() or ""
+        for page in reader.pages
     )
 
 
 def get_words(text):
-    return re.findall(r"\b[A-Za-z]+(?:'[A-Za-z]+)?\b", text)
+    return re.findall(
+        r"\b[A-Za-z]+(?:'[A-Za-z]+)?\b",
+        text
+    )
 
 
 def get_sentences(text):
-    lines = text.splitlines()
-    content = []
+    lines = []
 
-    for line in lines:
+    for line in text.splitlines():
         line = line.strip()
+
         if not line:
             continue
 
-        normalized = re.sub(r"^\d+(\.\d+)*\s*", "", line)
-        normalized = normalized.rstrip(".:").strip().lower()
+        heading = re.sub(
+            r"^\d+(?:\.\d+)*\s*",
+            "",
+            line
+        ).rstrip(".:").lower()
 
-        if normalized in HEADINGS:
+        if heading in HEADINGS:
             continue
 
-        content.append(line)
+        lines.append(line)
 
-    combined = " ".join(content)
+    combined = " ".join(lines)
 
     return [
         s.strip()
-        for s in re.split(r"(?<=[.!?])\s+", combined)
+        for s in re.split(
+            r"(?<=[.!?])\s+",
+            combined
+        )
         if s.strip()
     ]
 
 
-def count_syllables(word):
-    word = re.sub(r"[^a-z]", "", word.lower())
-    if not word:
-        return 0
+def get_paragraphs(text):
+    blocks = re.split(r"\n\s*\n", text)
 
-    groups = re.findall(r"[aeiouy]+", word)
-    count = len(groups)
-
-    if word.endswith("e") and count > 1:
-        count -= 1
-
-    return max(count, 1)
+    return [
+        p.strip()
+        for p in blocks
+        if len(get_words(p)) >= 25
+    ]
 
 
-def readability(words, sentences):
-    if not words or not sentences:
-        return None
+def review_sentence(sentence):
+    issues = []
+    words = get_words(sentence)
 
-    syllables = sum(count_syllables(w) for w in words)
+    if len(words) > 30:
+        issues.append(
+            "Câu dài hơn 30 từ. Kiểm tra xem có thể "
+            "chia thành hai ý rõ ràng hơn không."
+        )
 
-    return round(
-        206.835
-        - 1.015 * len(words) / len(sentences)
-        - 84.6 * syllables / len(words),
-        1
+    if len(words) < 5:
+        issues.append(
+            "Câu ngắn. Kiểm tra xem ý đã đầy đủ chưa."
+        )
+
+    for phrase, suggestion in SUGGESTIONS.items():
+        if phrase in sentence.lower():
+            issues.append(
+                f"'{phrase}' → {suggestion}"
+            )
+
+    return issues
+
+
+@st.cache_resource(show_spinner=False)
+def load_detector():
+    from transformers import pipeline
+
+    return pipeline(
+        "text-classification",
+        model=MODEL_NAME,
+        device=-1
     )
 
 
-def analyze_sentences(sentences):
-    flagged = []
+def detect_ai(text):
+    detector = load_detector()
 
-    for index, sentence in enumerate(sentences, 1):
-        words = get_words(sentence)
-        suggestions = []
+    result = detector(
+        text,
+        truncation=True,
+        max_length=512,
+        top_k=None
+    )
 
-        if len(words) > 30:
-            suggestions.append(
-                "Câu dài hơn 30 từ. Hãy kiểm tra xem "
-                "có thể tách các ý riêng biệt không."
-            )
+    if result and isinstance(result[0], list):
+        result = result[0]
 
-        if len(words) < 5:
-            suggestions.append(
-                "Câu khá ngắn. Kiểm tra xem ý đã đầy đủ chưa."
-            )
-
-        for phrase, suggestion in GENERIC_PHRASES.items():
-            if phrase in sentence.lower():
-                suggestions.append(
-                    f"Cụm từ cần xem lại: '{phrase}'. "
-                    f"Gợi ý tiếng Anh: {suggestion}"
-                )
-
-        if suggestions:
-            flagged.append((index, sentence, suggestions))
-
-    return flagged
+    return {
+        item["label"].lower(): float(item["score"])
+        for item in result
+    }
 
 
-def find_citations(text):
-    patterns = [
-        r"\([A-Z][A-Za-z-]+(?: et al\.)?,?\s+\d{4}[a-z]?\)",
-        r"\[\d+(?:\s*[-,]\s*\d+)*\]"
-    ]
-    return sum(len(re.findall(p, text)) for p in patterns)
+def get_ai_score(scores):
+    for label in ("fake", "label_1"):
+        if label in scores:
+            return scores[label]
+
+    return None
 
 
-tab1, tab2 = st.tabs(["📄 Tải tài liệu", "✍️ Dán văn bản"])
+tab1, tab2 = st.tabs([
+    "📄 Upload tài liệu",
+    "✍️ Dán văn bản"
+])
 
 with tab1:
     uploaded = st.file_uploader(
-        "Chọn bài viết Word hoặc PDF",
+        "Tải bài viết Word/PDF",
         type=["docx", "pdf"]
     )
 
 with tab2:
     pasted = st.text_area(
-        "Dán nội dung tiếng Anh",
-        height=250,
-        placeholder="Paste your English academic writing here..."
+        "Dán bài viết tiếng Anh",
+        height=250
     )
 
 text = pasted.strip()
 
 if uploaded is not None:
     try:
-        text = read_document(uploaded)
-        st.caption(f"Đang sử dụng tài liệu: {uploaded.name}")
+        text = read_file(uploaded)
+        st.caption(f"Tài liệu: {uploaded.name}")
     except Exception as error:
-        st.error(f"Không đọc được tài liệu: {error}")
+        st.error(f"Lỗi đọc file: {error}")
         st.stop()
 
-if st.button("🔍 Phân tích bài viết", type="primary"):
+if st.button("🚀 Phân tích bài viết", type="primary"):
 
     if not text.strip():
-        st.warning("Bà cần tải file hoặc dán văn bản trước nha.")
+        st.warning("Vui lòng nhập văn bản trước.")
         st.stop()
 
     words = get_words(text)
     sentences = get_sentences(text)
+    paragraphs = get_paragraphs(text)
 
     if not words:
-        st.warning("Không tìm thấy nội dung tiếng Anh để phân tích.")
+        st.warning("Không tìm thấy từ tiếng Anh.")
         st.stop()
 
-    paragraphs = [
-        p.strip()
-        for p in re.split(r"\n\s*\n", text)
-        if p.strip()
-    ]
-
-    average = (
-        round(len(words) / len(sentences), 1)
-        if sentences else 0
-    )
-
-    score = readability(words, sentences)
-    flagged = analyze_sentences(sentences)
-    citations = find_citations(text)
-
-    report = ["BÁO CÁO KIỂM TRA BÀI VIẾT HỌC THUẬT", ""]
+    report = ["ACADEMIC WRITING ASSISTANT REPORT", ""]
 
     st.divider()
-    st.header("📊 Tổng quan bài viết")
+    st.header("📊 Tổng quan")
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3 = st.columns(3)
+
     c1.metric("Số từ", len(words))
     c2.metric("Số câu", len(sentences))
-    c3.metric("Số đoạn", len(paragraphs))
-    c4.metric("Từ trung bình/câu", average)
+    c3.metric("Đoạn đủ dài", len(paragraphs))
 
-    report.extend([
-        f"Số từ: {len(words)}",
-        f"Số câu: {len(sentences)}",
-        f"Số đoạn: {len(paragraphs)}",
-        f"Trung bình từ/câu: {average}"
-    ])
+    report.append(f"Words: {len(words)}")
+    report.append(f"Sentences: {len(sentences)}")
 
+    # AI DETECTION
     st.divider()
-    st.header("📖 Độ dễ đọc")
+    st.header("🤖 AI Detection (Experimental)")
 
-    if score is not None:
-        st.metric("Flesch Reading Ease", score)
-        report.append(f"Điểm dễ đọc: {score}")
-
-        if score >= 60:
-            st.success("Văn bản tương đối dễ đọc.")
-        elif score >= 30:
-            st.warning("Văn bản khá phức tạp.")
-        else:
-            st.warning(
-                "Văn bản khó đọc theo công thức Flesch. "
-                "Điều này khá thường gặp ở bài nghiên cứu."
-            )
-
-    st.caption(
-        "Điểm dễ đọc chỉ mang tính tham khảo. "
-        "Cách đếm âm tiết hiện tại là ước lượng."
+    st.info(
+        "Model được huấn luyện với văn bản GPT-2. "
+        "Điểm số là xác suất phân loại nội bộ của model, "
+        "không phải tỷ lệ nội dung do AI tạo ra."
     )
 
+    if len(words) < 50:
+        st.warning(
+            "Văn bản quá ngắn để kiểm tra có ý nghĩa."
+        )
+
+    else:
+        try:
+            with st.spinner("Đang tải và chạy AI model..."):
+                sample = text[:12000]
+                scores = detect_ai(sample)
+                ai_score = get_ai_score(scores)
+
+            if ai_score is not None:
+                st.metric(
+                    "Model score: GPT-2-like",
+                    f"{ai_score * 100:.1f}%"
+                )
+
+                st.progress(
+                    min(max(ai_score, 0.0), 1.0)
+                )
+
+                report.append(
+                    f"Experimental model score: "
+                    f"{ai_score * 100:.1f}%"
+                )
+
+                st.caption(
+                    "Không được diễn giải điểm này "
+                    "thành % AI của toàn bài."
+                )
+
+            else:
+                st.warning(
+                    "Không xác định được nhãn Fake "
+                    "trong kết quả model."
+                )
+                st.json(scores)
+
+        except Exception as error:
+            st.error(
+                "AI model chưa chạy được trên máy chủ. "
+                "Các chức năng rà soát khác vẫn hoạt động."
+            )
+            st.caption(str(error))
+
+    # PARAGRAPH REVIEW
     st.divider()
-    st.header("🔎 Các câu cần xem lại")
+    st.header("🔍 Kiểm tra từng đoạn")
 
-    st.write(f"Phát hiện **{len(flagged)} câu** cần rà soát.")
+    if not paragraphs:
+        st.info("Chưa có đoạn văn đủ dài để phân tích.")
 
-    report.append("\nCÁC CÂU CẦN RÀ SOÁT")
+    else:
+        st.caption(
+            "Mỗi đoạn cần ít nhất 50 từ để chạy model. "
+            "Không dùng kết quả để kết luận về tác giả."
+        )
+
+        if st.checkbox("Chạy AI model cho từng đoạn"):
+            try:
+                with st.spinner("Đang phân tích từng đoạn..."):
+                    for i, paragraph in enumerate(
+                        paragraphs[:10], 1
+                    ):
+                        if len(get_words(paragraph)) < 50:
+                            continue
+
+                        scores = detect_ai(paragraph)
+                        score = get_ai_score(scores)
+
+                        with st.expander(f"Đoạn {i}"):
+                            st.write(paragraph)
+
+                            if score is not None:
+                                st.write(
+                                    "GPT-2-like model score: "
+                                    f"{score * 100:.1f}%"
+                                )
+
+            except Exception as error:
+                st.warning(
+                    "Không thể phân tích từng đoạn."
+                )
+                st.caption(str(error))
+
+    # WRITING ASSISTANT
+    st.divider()
+    st.header("✍️ Writing Assistant")
+
+    st.write(
+        "Các gợi ý bên dưới giúp bà tự chỉnh "
+        "câu văn rõ ràng và chính xác hơn."
+    )
+
+    flagged = []
+
+    for i, sentence in enumerate(sentences, 1):
+        issues = review_sentence(sentence)
+
+        if issues:
+            flagged.append((i, sentence, issues))
+
+    st.metric("Câu cần xem lại", len(flagged))
+
+    report.append("\nWRITING REVIEW")
 
     if not flagged:
-        st.success("Chưa phát hiện vấn đề theo các quy tắc hiện tại.")
+        st.success(
+            "Chưa phát hiện vấn đề theo các quy tắc hiện tại."
+        )
 
-    for number, sentence, suggestions in flagged:
+    for number, sentence, issues in flagged:
         with st.expander(f"Câu {number}"):
+            st.write("**Original sentence:**")
             st.write(sentence)
 
-            for suggestion in suggestions:
-                st.info(suggestion)
+            st.write("**Suggestions:**")
 
-        report.append(f"\nCâu {number}: {sentence}")
-        report.extend(f"- {s}" for s in suggestions)
+            for issue in issues:
+                st.info(issue)
 
-    st.caption(
-        "Câu được đánh dấu không có nghĩa là câu do AI tạo ra."
-    )
+            st.text_area(
+                "Your revised sentence:",
+                value=sentence,
+                key=f"revision_{number}"
+            )
 
+        report.append(f"\nSentence {number}: {sentence}")
+        report.extend(f"- {issue}" for issue in issues)
+
+    # WORD REPETITION
     st.divider()
     st.header("🔁 Từ xuất hiện nhiều")
 
-    filtered = [
-        w.lower()
-        for w in words
-        if len(w) > 3 and w.lower() not in STOP_WORDS
-    ]
+    stop_words = {
+        "the", "and", "for", "with", "this",
+        "that", "from", "have", "been",
+        "were", "which", "their", "they",
+        "will", "would", "could", "should",
+        "into", "about", "there", "these"
+    }
 
-    frequent = Counter(filtered).most_common(10)
-
-    report.append("\nTỪ XUẤT HIỆN NHIỀU")
+    frequent = Counter(
+        word.lower()
+        for word in words
+        if len(word) > 3
+        and word.lower() not in stop_words
+    ).most_common(10)
 
     for word, count in frequent:
         st.write(f"**{word}**: {count} lần")
-        report.append(f"{word}: {count}")
 
     st.caption(
-        "Thuật ngữ chuyên môn có thể cần lặp lại để đảm bảo chính xác."
+        "Không cần thay các thuật ngữ chuyên môn "
+        "chỉ vì chúng xuất hiện nhiều lần."
     )
 
+    # CITATIONS
     st.divider()
     st.header("📚 Kiểm tra trích dẫn")
 
-    st.metric("Trích dẫn có thể nhận diện", citations)
+    citation_patterns = [
+        r"\([A-Z][A-Za-z-]+(?: et al\.)?,?\s+\d{4}[a-z]?\)",
+        r"\[\d+(?:\s*[-,]\s*\d+)*\]"
+    ]
 
-    if len(words) > 300 and citations == 0:
-        st.warning(
-            "Chưa nhận diện được trích dẫn theo các mẫu phổ biến. "
-            "Hãy tự kiểm tra lại tài liệu tham khảo."
-        )
-
-    st.caption(
-        "Công cụ chưa kiểm tra được tính chính xác "
-        "hoặc sự tồn tại của nguồn trích dẫn."
+    citations = sum(
+        len(re.findall(pattern, text))
+        for pattern in citation_patterns
     )
 
-    report.append(f"\nTrích dẫn nhận diện được: {citations}")
+    st.metric("Trích dẫn nhận diện được", citations)
 
+    st.caption(
+        "Đây chỉ là kiểm tra mẫu trích dẫn, "
+        "không xác minh nguồn có thật hay không."
+    )
+
+    # DOWNLOAD
     st.divider()
-    st.header("✅ Tự kiểm tra trước khi nộp")
-
-    st.checkbox("Tôi hiểu nội dung và lập luận trong bài.")
-    st.checkbox("Tôi có thể giải thích phương pháp nghiên cứu.")
-    st.checkbox("Tôi đã kiểm tra các nguồn tài liệu.")
-    st.checkbox("Bài viết phản ánh đúng suy nghĩ của tôi.")
-    st.checkbox("Tôi đã kiểm tra ngữ pháp và cách diễn đạt.")
-
-    st.divider()
-    st.header("📥 Tải báo cáo")
+    st.header("📥 Xuất báo cáo")
 
     report.extend([
         "",
-        "LƯU Ý:",
-        "Công cụ không xác định tác giả AI hay con người.",
-        "Kết quả không tương đương với Turnitin."
+        "DISCLAIMER:",
+        "AI detection is experimental.",
+        "Scores do not predict Turnitin results.",
+        "A flagged sentence is not proof of AI authorship."
     ])
 
     st.download_button(
-        "📥 Tải báo cáo TXT",
+        "📥 Tải báo cáo",
         data="\n".join(report).encode("utf-8"),
-        file_name="bao_cao_kiem_tra_bai_viet.txt",
+        file_name="academic_writing_report.txt",
         mime="text/plain"
     )
 
-    st.success("✅ Đã hoàn tất phân tích!")
+    st.success("✅ Phân tích hoàn tất!")
