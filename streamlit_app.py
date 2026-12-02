@@ -6,75 +6,100 @@ from docx import Document
 from pypdf import PdfReader
 
 st.set_page_config(
-    page_title="Academic Writing Self-Check",
+    page_title="Academic Writing Self-Check 3.0",
     page_icon="📝",
     layout="wide"
 )
 
-st.title("📝 Academic Writing Self-Check 2.0")
-st.caption("Your free English academic writing review assistant.")
+st.title("📝 Academic Writing Self-Check 3.0")
+st.caption("Trợ lý rà soát bài viết học thuật tiếng Anh miễn phí")
 
 st.info(
-    "This tool reviews writing quality. "
-    "It does not calculate AI percentages or predict Turnitin results."
+    "Công cụ hỗ trợ kiểm tra chất lượng bài viết. "
+    "Không xác định tác giả là AI hay con người "
+    "và không dự đoán phần trăm AI của Turnitin."
 )
 
-# -------------------------
-# FILE READING
-# -------------------------
+HEADINGS = {
+    "abstract", "introduction", "background",
+    "literature review", "methodology", "methods",
+    "results", "discussion", "conclusion",
+    "references", "keywords"
+}
 
-def read_file(file):
-    if file is None:
-        return ""
+GENERIC_PHRASES = {
+    "it is important to note": "State the main point directly.",
+    "plays a crucial role": "Explain the specific role or effect.",
+    "in today's world": "Provide a specific context.",
+    "a wide range of": "Specify the categories or examples.",
+    "various aspects": "Name the aspects being discussed.",
+    "it should be noted": "State the finding directly.",
+    "it is worth noting": "Explain why this finding matters."
+}
+
+STOP_WORDS = {
+    "the", "and", "for", "with", "this", "that",
+    "from", "have", "been", "were", "which",
+    "their", "they", "will", "would", "could",
+    "should", "into", "about", "there", "these",
+    "are", "was", "has", "not", "but", "you"
+}
+
+
+def read_document(file):
+    data = io.BytesIO(file.getvalue())
 
     if file.name.lower().endswith(".docx"):
-        doc = Document(io.BytesIO(file.getvalue()))
-        return "\n\n".join(
-            p.text for p in doc.paragraphs if p.text.strip()
-        )
+        doc = Document(data)
+        parts = [p.text for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                parts.append(" | ".join(c.text for c in row.cells))
+        return "\n\n".join(parts)
 
-    if file.name.lower().endswith(".pdf"):
-        reader = PdfReader(io.BytesIO(file.getvalue()))
-        return "\n\n".join(
-            page.extract_text() or ""
-            for page in reader.pages
-        )
+    reader = PdfReader(data)
+    return "\n\n".join(
+        page.extract_text() or "" for page in reader.pages
+    )
 
-    return ""
-
-
-# -------------------------
-# TEXT ANALYSIS
-# -------------------------
 
 def get_words(text):
-    return re.findall(r"\b[A-Za-z']+\b", text)
+    return re.findall(r"\b[A-Za-z]+(?:'[A-Za-z]+)?\b", text)
 
 
 def get_sentences(text):
+    lines = text.splitlines()
+    content = []
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+
+        normalized = re.sub(r"^\d+(\.\d+)*\s*", "", line)
+        normalized = normalized.rstrip(".:").strip().lower()
+
+        if normalized in HEADINGS:
+            continue
+
+        content.append(line)
+
+    combined = " ".join(content)
+
     return [
         s.strip()
-        for s in re.split(r"(?<=[.!?])\s+", text.strip())
+        for s in re.split(r"(?<=[.!?])\s+", combined)
         if s.strip()
     ]
 
 
 def count_syllables(word):
     word = re.sub(r"[^a-z]", "", word.lower())
-
     if not word:
         return 0
 
-    count = 0
-    previous = False
-
-    for char in word:
-        current = char in "aeiouy"
-
-        if current and not previous:
-            count += 1
-
-        previous = current
+    groups = re.findall(r"[aeiouy]+", word)
+    count = len(groups)
 
     if word.endswith("e") and count > 1:
         count -= 1
@@ -84,293 +109,237 @@ def count_syllables(word):
 
 def readability(words, sentences):
     if not words or not sentences:
-        return 0
+        return None
 
     syllables = sum(count_syllables(w) for w in words)
 
-    score = (
+    return round(
         206.835
         - 1.015 * len(words) / len(sentences)
-        - 84.6 * syllables / len(words)
+        - 84.6 * syllables / len(words),
+        1
     )
 
-    return round(score, 1)
+
+def analyze_sentences(sentences):
+    flagged = []
+
+    for index, sentence in enumerate(sentences, 1):
+        words = get_words(sentence)
+        suggestions = []
+
+        if len(words) > 30:
+            suggestions.append(
+                "Câu dài hơn 30 từ. Hãy kiểm tra xem "
+                "có thể tách các ý riêng biệt không."
+            )
+
+        if len(words) < 5:
+            suggestions.append(
+                "Câu khá ngắn. Kiểm tra xem ý đã đầy đủ chưa."
+            )
+
+        for phrase, suggestion in GENERIC_PHRASES.items():
+            if phrase in sentence.lower():
+                suggestions.append(
+                    f"Cụm từ cần xem lại: '{phrase}'. "
+                    f"Gợi ý tiếng Anh: {suggestion}"
+                )
+
+        if suggestions:
+            flagged.append((index, sentence, suggestions))
+
+    return flagged
 
 
-# -------------------------
-# INPUT
-# -------------------------
+def find_citations(text):
+    patterns = [
+        r"\([A-Z][A-Za-z-]+(?: et al\.)?,?\s+\d{4}[a-z]?\)",
+        r"\[\d+(?:\s*[-,]\s*\d+)*\]"
+    ]
+    return sum(len(re.findall(p, text)) for p in patterns)
 
-tab1, tab2 = st.tabs([
-    "📄 Upload Document",
-    "📝 Paste Text"
-])
+
+tab1, tab2 = st.tabs(["📄 Tải tài liệu", "✍️ Dán văn bản"])
 
 with tab1:
-    uploaded_file = st.file_uploader(
-        "Upload your academic paper",
+    uploaded = st.file_uploader(
+        "Chọn bài viết Word hoặc PDF",
         type=["docx", "pdf"]
     )
 
 with tab2:
-    pasted_text = st.text_area(
-        "Paste your English writing",
-        height=250
+    pasted = st.text_area(
+        "Dán nội dung tiếng Anh",
+        height=250,
+        placeholder="Paste your English academic writing here..."
     )
 
-file_text = ""
+text = pasted.strip()
 
-if uploaded_file is not None:
+if uploaded is not None:
     try:
-        file_text = read_file(uploaded_file)
-    except Exception as e:
-        st.error(f"Could not read the file: {e}")
+        text = read_document(uploaded)
+        st.caption(f"Đang sử dụng tài liệu: {uploaded.name}")
+    except Exception as error:
+        st.error(f"Không đọc được tài liệu: {error}")
+        st.stop()
 
-if file_text and pasted_text.strip():
-    st.caption("Both inputs found. The uploaded file will be analyzed.")
-
-text = file_text if file_text else pasted_text
-
-# -------------------------
-# MAIN BUTTON
-# -------------------------
-
-if st.button("🔍 Analyze My Writing", type="primary"):
+if st.button("🔍 Phân tích bài viết", type="primary"):
 
     if not text.strip():
-        st.warning("Please upload a file or paste some text.")
+        st.warning("Bà cần tải file hoặc dán văn bản trước nha.")
+        st.stop()
 
-    else:
-        words = get_words(text)
-        sentences = get_sentences(text)
+    words = get_words(text)
+    sentences = get_sentences(text)
 
-        paragraphs = [
-            p.strip()
-            for p in re.split(r"\n\s*\n", text)
-            if p.strip()
-        ]
+    if not words:
+        st.warning("Không tìm thấy nội dung tiếng Anh để phân tích.")
+        st.stop()
 
-        if not words:
-            st.warning("No English words were detected.")
-            st.stop()
+    paragraphs = [
+        p.strip()
+        for p in re.split(r"\n\s*\n", text)
+        if p.strip()
+    ]
 
-        word_count = len(words)
-        sentence_count = len(sentences)
-        paragraph_count = len(paragraphs)
+    average = (
+        round(len(words) / len(sentences), 1)
+        if sentences else 0
+    )
 
-        avg_length = (
-            round(word_count / sentence_count, 1)
-            if sentence_count else 0
-        )
+    score = readability(words, sentences)
+    flagged = analyze_sentences(sentences)
+    citations = find_citations(text)
 
-        score = readability(words, sentences)
+    report = ["BÁO CÁO KIỂM TRA BÀI VIẾT HỌC THUẬT", ""]
 
-        report = []
+    st.divider()
+    st.header("📊 Tổng quan bài viết")
 
-        # OVERVIEW
-        st.divider()
-        st.header("📊 Writing Overview")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Số từ", len(words))
+    c2.metric("Số câu", len(sentences))
+    c3.metric("Số đoạn", len(paragraphs))
+    c4.metric("Từ trung bình/câu", average)
 
-        c1, c2, c3, c4 = st.columns(4)
+    report.extend([
+        f"Số từ: {len(words)}",
+        f"Số câu: {len(sentences)}",
+        f"Số đoạn: {len(paragraphs)}",
+        f"Trung bình từ/câu: {average}"
+    ])
 
-        c1.metric("Words", word_count)
-        c2.metric("Sentences", sentence_count)
-        c3.metric("Paragraphs", paragraph_count)
-        c4.metric("Avg. Words/Sentence", avg_length)
+    st.divider()
+    st.header("📖 Độ dễ đọc")
 
-        report.append("ACADEMIC WRITING SELF-CHECK REPORT")
-        report.append(f"Words: {word_count}")
-        report.append(f"Sentences: {sentence_count}")
-        report.append(f"Paragraphs: {paragraph_count}")
-        report.append(f"Average sentence length: {avg_length}")
-
-        # READABILITY
-        st.divider()
-        st.header("📖 Readability")
-
+    if score is not None:
         st.metric("Flesch Reading Ease", score)
+        report.append(f"Điểm dễ đọc: {score}")
 
         if score >= 60:
-            st.success("Relatively easy to read.")
+            st.success("Văn bản tương đối dễ đọc.")
         elif score >= 30:
-            st.warning("Fairly complex writing.")
+            st.warning("Văn bản khá phức tạp.")
         else:
             st.warning(
-                "Difficult to read. Academic writing can naturally "
-                "be complex, but clarity is important."
+                "Văn bản khó đọc theo công thức Flesch. "
+                "Điều này khá thường gặp ở bài nghiên cứu."
             )
 
-        st.caption(
-            "Readability is not an AI detection score."
+    st.caption(
+        "Điểm dễ đọc chỉ mang tính tham khảo. "
+        "Cách đếm âm tiết hiện tại là ước lượng."
+    )
+
+    st.divider()
+    st.header("🔎 Các câu cần xem lại")
+
+    st.write(f"Phát hiện **{len(flagged)} câu** cần rà soát.")
+
+    report.append("\nCÁC CÂU CẦN RÀ SOÁT")
+
+    if not flagged:
+        st.success("Chưa phát hiện vấn đề theo các quy tắc hiện tại.")
+
+    for number, sentence, suggestions in flagged:
+        with st.expander(f"Câu {number}"):
+            st.write(sentence)
+
+            for suggestion in suggestions:
+                st.info(suggestion)
+
+        report.append(f"\nCâu {number}: {sentence}")
+        report.extend(f"- {s}" for s in suggestions)
+
+    st.caption(
+        "Câu được đánh dấu không có nghĩa là câu do AI tạo ra."
+    )
+
+    st.divider()
+    st.header("🔁 Từ xuất hiện nhiều")
+
+    filtered = [
+        w.lower()
+        for w in words
+        if len(w) > 3 and w.lower() not in STOP_WORDS
+    ]
+
+    frequent = Counter(filtered).most_common(10)
+
+    report.append("\nTỪ XUẤT HIỆN NHIỀU")
+
+    for word, count in frequent:
+        st.write(f"**{word}**: {count} lần")
+        report.append(f"{word}: {count}")
+
+    st.caption(
+        "Thuật ngữ chuyên môn có thể cần lặp lại để đảm bảo chính xác."
+    )
+
+    st.divider()
+    st.header("📚 Kiểm tra trích dẫn")
+
+    st.metric("Trích dẫn có thể nhận diện", citations)
+
+    if len(words) > 300 and citations == 0:
+        st.warning(
+            "Chưa nhận diện được trích dẫn theo các mẫu phổ biến. "
+            "Hãy tự kiểm tra lại tài liệu tham khảo."
         )
 
-        report.append(f"Readability score: {score}")
+    st.caption(
+        "Công cụ chưa kiểm tra được tính chính xác "
+        "hoặc sự tồn tại của nguồn trích dẫn."
+    )
 
-        # SENTENCE ANALYSIS
-        st.divider()
-        st.header("🔎 Sentence Review")
+    report.append(f"\nTrích dẫn nhận diện được: {citations}")
 
-        vague_phrases = {
-            "it is important to note":
-                "Explain the specific point directly.",
-            "plays a crucial role":
-                "Describe the actual role or effect.",
-            "in today's world":
-                "Provide relevant context instead.",
-            "a wide range of":
-                "Specify the categories where possible.",
-            "various aspects":
-                "Name the specific aspects.",
-            "it should be noted":
-                "State the finding directly.",
-            "it is worth noting":
-                "Explain why the finding matters."
-        }
+    st.divider()
+    st.header("✅ Tự kiểm tra trước khi nộp")
 
-        flagged = []
+    st.checkbox("Tôi hiểu nội dung và lập luận trong bài.")
+    st.checkbox("Tôi có thể giải thích phương pháp nghiên cứu.")
+    st.checkbox("Tôi đã kiểm tra các nguồn tài liệu.")
+    st.checkbox("Bài viết phản ánh đúng suy nghĩ của tôi.")
+    st.checkbox("Tôi đã kiểm tra ngữ pháp và cách diễn đạt.")
 
-        for i, sentence in enumerate(sentences, 1):
-            sentence_words = get_words(sentence)
-            reasons = []
+    st.divider()
+    st.header("📥 Tải báo cáo")
 
-            if len(sentence_words) > 30:
-                reasons.append(
-                    "Long sentence. Check whether it contains "
-                    "multiple ideas that could be separated."
-                )
+    report.extend([
+        "",
+        "LƯU Ý:",
+        "Công cụ không xác định tác giả AI hay con người.",
+        "Kết quả không tương đương với Turnitin."
+    ])
 
-            if len(sentence_words) < 5:
-                reasons.append(
-                    "Short sentence. Check whether the idea is complete."
-                )
+    st.download_button(
+        "📥 Tải báo cáo TXT",
+        data="\n".join(report).encode("utf-8"),
+        file_name="bao_cao_kiem_tra_bai_viet.txt",
+        mime="text/plain"
+    )
 
-            for phrase, suggestion in vague_phrases.items():
-                if phrase in sentence.lower():
-                    reasons.append(
-                        f"Phrase: '{phrase}'. {suggestion}"
-                    )
-
-            if reasons:
-                flagged.append((i, sentence, reasons))
-
-        st.write(
-            f"Sentences to review: **{len(flagged)}**"
-        )
-
-        report.append("\nSENTENCE REVIEW")
-
-        if not flagged:
-            st.success("No obvious sentence-level issues detected.")
-            report.append("No obvious sentence-level issues detected.")
-
-        for number, sentence, reasons in flagged:
-            with st.expander(f"Sentence {number}"):
-                st.write(sentence)
-
-                for reason in reasons:
-                    st.info(reason)
-
-            report.append(f"\nSentence {number}: {sentence}")
-
-            for reason in reasons:
-                report.append(f"- {reason}")
-
-        st.caption(
-            "These flags indicate possible writing issues, "
-            "not evidence that a sentence was generated by AI."
-        )
-
-        # REPETITION
-        st.divider()
-        st.header("🔁 Repeated Words")
-
-        stop_words = {
-            "the", "and", "for", "with", "this",
-            "that", "from", "have", "been",
-            "were", "which", "their", "they",
-            "will", "would", "could", "should",
-            "into", "about", "there", "these"
-        }
-
-        clean_words = [
-            w.lower()
-            for w in words
-            if len(w) > 3
-            and w.lower() not in stop_words
-        ]
-
-        common = Counter(clean_words).most_common(10)
-
-        for word, count in common:
-            st.write(f"**{word}**: {count}")
-
-        report.append("\nFREQUENT WORDS")
-
-        for word, count in common:
-            report.append(f"{word}: {count}")
-
-        st.caption(
-            "Repeated research terms may be necessary. "
-            "Do not replace technical terms just to avoid repetition."
-        )
-
-        # CITATIONS
-        st.divider()
-        st.header("📚 Citation Review")
-
-        citation_patterns = [
-            r"\([A-Z][A-Za-z\-]+(?: et al\.)?,?\s+\d{4}[a-z]?\)",
-            r"\[\d+\]"
-        ]
-
-        citation_count = sum(
-            len(re.findall(pattern, text))
-            for pattern in citation_patterns
-        )
-
-        st.metric("Possible Citations", citation_count)
-
-        if word_count > 300 and citation_count == 0:
-            st.warning(
-                "No common citation patterns detected. "
-                "Please verify your references."
-            )
-
-        st.caption(
-            "This is a basic citation check. "
-            "It cannot verify whether references are authentic."
-        )
-
-        report.append(
-            f"\nPossible citations detected: {citation_count}"
-        )
-
-        # FINAL CHECKLIST
-        st.divider()
-        st.header("✅ Academic Writing Checklist")
-
-        st.checkbox("I understand every main argument.")
-        st.checkbox("I can explain my research methods.")
-        st.checkbox("I verified my sources.")
-        st.checkbox("The writing reflects my own reasoning.")
-        st.checkbox("I reviewed grammar and clarity.")
-
-        # DOWNLOAD
-        st.divider()
-        st.header("📥 Download Report")
-
-        report.append(
-            "\nDisclaimer: This report does not determine "
-            "AI authorship or predict Turnitin results."
-        )
-
-        report_text = "\n".join(report)
-
-        st.download_button(
-            label="📥 Download Analysis Report",
-            data=report_text.encode("utf-8"),
-            file_name="academic_writing_report.txt",
-            mime="text/plain"
-        )
-
-        st.success("Writing analysis completed!")
+    st.success("✅ Đã hoàn tất phân tích!")
